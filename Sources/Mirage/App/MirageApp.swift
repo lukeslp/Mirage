@@ -1,12 +1,13 @@
 import SwiftUI
 
 enum AppSection: String, CaseIterable, Identifiable {
-    case create, chat, gallery, models, engines
+    case create, chat, stories, gallery, models, engines
     var id: String { rawValue }
     var title: String {
         switch self {
         case .create: return "Create"
         case .chat: return "Chat"
+        case .stories: return "Stories"
         case .gallery: return "Gallery"
         case .models: return "Models"
         case .engines: return "This Mac"
@@ -16,6 +17,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         switch self {
         case .create: return "sparkles"
         case .chat: return "bubble.left.and.bubble.right"
+        case .stories: return "book.pages"
         case .gallery: return "square.grid.2x2"
         case .models: return "shippingbox"
         case .engines: return "cpu"

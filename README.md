@@ -37,6 +37,14 @@ A native macOS app for running AI models on your own Mac with MLX: image generat
 
 ![Unlocked chat models sorted by stated refusal rate](docs/chat-models.jpg)
 
+### Stories
+
+- A Stories tab: give it a premise and a tone, and the chat model narrates an interactive story in scenes, each ending in choices. Pick one or type your own action. Stories are saved and can be undone a turn at a time.
+- Memory is layered so that small models keep the plot straight. Every turn carries a fixed MEMORY block (premise, who you are, standing rules), a LOREBOOK of only the people, places and facts named in the last scenes, the last scene in full, a running CHRONICLE of scene summaries folded into chapters every eight scenes, and a NOW block (where you are, who is present, what you carry, how people feel about you). Layers drop by priority when the context is short.
+- Each turn runs twice: the narrator writes prose and choices, then a cold second pass with reasoning off records the scene as a small JSON note (summary, location, people, inventory, bonds, facts). The engine applies only explicit, valid changes, and a note that fails to parse costs nothing but detail.
+- Optional illustrations: with an image model chosen, each scene (or any scene on demand) gets a picture from the image queue, with the same memory planning as the Create tab.
+- The story engine's rules (state projection, canon, undo) are shared with Local Inference and run from pinned scripts in a JavaScriptCore context.
+
 ### Models and downloads
 
 - Recommended models with the variant that suits your Mac picked for you (4-bit on small Macs, full precision on large ones).
@@ -103,6 +111,8 @@ swift build
 .build/debug/Mirage --selftest download mflux-community/flux2-klein-4b-mflux-q4
 .build/debug/Mirage --selftest generate mflux-community/flux2-klein-4b-mflux-q4 "a red fox in snow" 768 768
 .build/debug/Mirage --selftest refusals
+.build/debug/Mirage --selftest story
+.build/debug/Mirage --selftest story mlx-community/<unlocked-model> "A lighthouse keeper finds a door in the sea" 3
 ```
 
 ## Status

@@ -8,6 +8,7 @@ let package = Package(
         .executableTarget(
             name: "Mirage",
             path: "Sources/Mirage",
+            resources: [.copy("Stories/Resources")],
             swiftSettings: [.swiftLanguageMode(.v5)]
         )
     ]

@@ -20,6 +20,7 @@ enum SelfTest {
         case "download": return await download(args.count > 1 ? args[1] : "")
         case "generate": return await generate(Array(args.dropFirst()))
         case "engines": return await engines(Array(args.dropFirst()))
+        case "story": return await StorySelfTest.run(Array(args.dropFirst()))
         case "chat":
             guard args.count > 2 else { print("chat <repo> <message>"); return 2 }
             await EngineManager.shared.refresh()
@@ -82,7 +83,7 @@ enum SelfTest {
             for m in ModelStore.shared.models { print("installed: \(m.repo) at \(m.snapshot.path)") }
             return problem == nil ? 0 : 1
         default:
-            print("usage: --selftest system | search <text> | download <repo> | engines [install <id>] | generate <repo> <prompt> [width height [frames]]")
+            print("usage: --selftest system | search <text> | download <repo> | engines [install <id>] | generate <repo> <prompt> [width height [frames]] | story [<repo> \"<premise>\" [turns] [--keep]]")
             return 2
         }
     }
