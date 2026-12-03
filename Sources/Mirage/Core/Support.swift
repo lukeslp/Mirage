@@ -97,6 +97,13 @@ final class AppSettings {
     /// Empty means a new random seed each reply.
     var chatSeed: String { didSet { d.set(chatSeed, forKey: "chatSeed") } }
     var autoCheckUpdates: Bool { didSet { d.set(autoCheckUpdates, forKey: "autoCheckUpdates") } }
+    // Stories. Empty repos fall back to the chat and image models chosen elsewhere.
+    var storyTextRepo: String { didSet { d.set(storyTextRepo, forKey: "storyTextRepo") } }
+    var storyImageRepo: String { didSet { d.set(storyImageRepo, forKey: "storyImageRepo") } }
+    var storyCreativity: Double { didSet { d.set(storyCreativity, forKey: "storyCreativity") } }
+    var storyIllustrateEachScene: Bool { didSet { d.set(storyIllustrateEachScene, forKey: "storyIllustrateEachScene") } }
+    var storyImageWidth: Int { didSet { d.set(storyImageWidth, forKey: "storyImageWidth") } }
+    var storyImageHeight: Int { didSet { d.set(storyImageHeight, forKey: "storyImageHeight") } }
 
     func resetChatDefaults() {
         chatTemperature = 0.7; chatMaxTokens = 4096; chatContext = 16384
@@ -141,6 +148,12 @@ final class AppSettings {
         chatThinking = d.object(forKey: "chatThinking") as? Bool ?? true
         chatSeed = d.string(forKey: "chatSeed") ?? ""
         autoCheckUpdates = d.object(forKey: "autoCheckUpdates") as? Bool ?? true
+        storyTextRepo = d.string(forKey: "storyTextRepo") ?? ""
+        storyImageRepo = d.string(forKey: "storyImageRepo") ?? ""
+        storyCreativity = d.object(forKey: "storyCreativity") as? Double ?? 0.85
+        storyIllustrateEachScene = d.bool(forKey: "storyIllustrateEachScene")
+        storyImageWidth = d.object(forKey: "storyImageWidth") as? Int ?? 1024
+        storyImageHeight = d.object(forKey: "storyImageHeight") as? Int ?? 768
         recentPrompts = d.stringArray(forKey: "recentPrompts") ?? []
         upscaleScale = d.object(forKey: "upscaleScale") as? Double ?? 2
         upscaleSoftness = d.double(forKey: "upscaleSoftness")

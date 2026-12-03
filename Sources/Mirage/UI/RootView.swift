@@ -17,6 +17,7 @@ struct RootView: View {
                 switch app.section {
                 case .create: CreateView()
                 case .chat: ChatView()
+                case .stories: StoryView()
                 case .gallery: GalleryView()
                 case .models: ModelsView()
                 case .engines: EnginesView()

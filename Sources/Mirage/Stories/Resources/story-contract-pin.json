@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "sourceCommit": "f5339de76b713a30b92283311472f677e4176baa",
+  "resources": {
+    "cyoa-character-policy.js": "6b37a1dac7c9c8859feccf7cc67ff6eee31c20884afdca106a6704dd84d9e995",
+    "cyoa-social-state.js": "4fe97ce6ec70b888425641fcdea763ddd176d8475fd714999d922e89a62938ad",
+    "cyoa-edit-history.js": "731694b6da2611fbd989856a932e7b534777b37b3f9b14f7cbe0ee9833a73026",
+    "cyoa-special.js": "a97ebdc2f5d351a426c7ef66e5ad1519d36e8cda531360f8c41c18d40bfdf616",
+    "cyoa-mechanics.js": "875972b2ae9cbfa96ced940ad21742d154f019844cd5eba619039f399c7d285c"
+  }
+}
