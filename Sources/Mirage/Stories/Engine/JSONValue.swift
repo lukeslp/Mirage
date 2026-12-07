@@ -1,6 +1,5 @@
 import Foundation
 
-// JSONValue copied from Local Inference (MIT, Luke Steuber).
 enum JSONValue: Codable, Equatable, Sendable {
     case object([String: JSONValue])
     case array([JSONValue])

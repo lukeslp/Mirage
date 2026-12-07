@@ -10,6 +10,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 BIN="$(swift build -c release --arch arm64 --show-bin-path)"
 cp "$BIN/Mirage" "$APP/Contents/MacOS/Mirage"
+# Bundle.module looks for the SwiftPM resource bundle in Contents/Resources.
+cp -R "$BIN/Mirage_Mirage.bundle" "$APP/Contents/Resources/"
 
 # Icon: render once, then reuse.
 if [ ! -f build/AppIcon.icns ]; then
