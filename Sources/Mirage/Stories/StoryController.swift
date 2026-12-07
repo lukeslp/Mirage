@@ -27,10 +27,12 @@ final class StoryController {
     private(set) var retryAction: String??
     private var task: Task<Void, Never>?
     private var illustrationTask: Task<Void, Never>?
-    private let library = StoryLibrary.shared
+    private let library: StoryLibrary
 
-    private init() {
-        documents = library.list()
+    /// The window uses `shared`; the self-test builds one over a temporary library.
+    init(library: StoryLibrary? = nil) {
+        self.library = library ?? .shared
+        documents = self.library.list()
         selectedID = documents.first?.id
     }
 
@@ -40,6 +42,8 @@ final class StoryController {
     var isBusy: Bool { phase != .idle }
     var canUndo: Bool { !isBusy && illustratingSceneID == nil && (selected?.scenes.isEmpty == false) }
     var canRetry: Bool { !isBusy && retryAction != nil && selected != nil }
+    /// A saved story with no scenes yet: the opening was stopped, undone, refused or never started.
+    var canWriteOpening: Bool { !isBusy && illustratingSceneID == nil && selected?.scenes.isEmpty == true }
 
     func select(_ id: String) {
         guard !isBusy else { return }
@@ -63,11 +67,12 @@ final class StoryController {
         try? library.save(documents[index])
     }
 
-    /// Saves the new story and asks for its opening scene.
-    func begin() {
+    /// Saves the new story and asks for its opening scene. Returns the new story's ID, or nil when none was made.
+    @discardableResult
+    func begin() -> String? {
         let title = setup.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let premise = setup.premise.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !premise.isEmpty, !isBusy else { return }
+        guard !premise.isEmpty, !isBusy else { return nil }
         let now = Date().timeIntervalSince1970 * 1_000
         let tone = setup.resolvedTone
         var document = StoryDocument(
@@ -80,12 +85,13 @@ final class StoryController {
             extensions: ["localInferenceIllustrates": .bool(setup.illustrate)]
         )
         do { document = try StoryEditHistory.start(document, id: UUID().uuidString); try library.save(document) }
-        catch { problem = error.localizedDescription; return }
+        catch { problem = error.localizedDescription; return nil }
         documents.insert(document, at: 0)
         selectedID = document.id
         showSetup = false
         setup = StorySetup()
         generate(action: nil)
+        return document.id
     }
 
     // MARK: Models
@@ -119,20 +125,31 @@ final class StoryController {
 
     func stop() { task?.cancel() }
 
+    func writeOpening() {
+        guard canWriteOpening else { return }
+        generate(action: nil)
+    }
+
     private func generate(action: String?) {
         guard !isBusy, illustratingSceneID == nil, let document = selected, let model = narratorModel else {
             if narratorModel == nil { problem = "Install a chat model under Models › Chat to narrate stories." }
             return
         }
-        if JobQueue.shared.current != nil { problem = "A generation is running. The story continues once it finishes."; return }
-        problem = nil
         retryAction = .some(action)
+        if JobQueue.shared.current != nil { problem = "An image or video is generating. Try again when it finishes."; return }
+        if ChatController.shared.isBusy { problem = "Chat is still replying. Try again when it finishes."; return }
+        problem = nil
         streaming = ""
         phase = .loading
         let settings = AppSettings.shared
         task = Task { @MainActor in
-            defer { task = nil; phase = .idle; streaming = "" }
-            guard await ChatEngine.shared.load(model) else {
+            // Illustration waits for the turn to finish: the image queue unloads the narrator first.
+            var illustrateAfter: String?
+            defer {
+                task = nil; phase = .idle; streaming = ""
+                if let illustrateAfter { illustrate(sceneID: illustrateAfter) }
+            }
+            guard await ChatEngine.shared.load(model, remember: false) else {
                 if case .failed(let message) = ChatEngine.shared.state { problem = message }
                 return
             }
@@ -148,17 +165,28 @@ final class StoryController {
             options.temperature = settings.storyCreativity
             options.repetitionPenalty = max(options.repetitionPenalty, 1.05)
             var lastFlush = Date.distantPast
-            do {
-                for try await piece in ChatEngine.shared.reply(to: [ChatMessage(role: "user", text: user)], system: system, options: options) {
-                    if Task.isCancelled { break }
-                    raw += piece.text
-                    if Date().timeIntervalSince(lastFlush) > 0.08 { streaming = StoryTurn.parseNarration(raw).text; lastFlush = Date() }
+            // A reasoning model can spend its whole budget thinking and write no scene. Then it gets one more go
+            // with thinking off, which is what the scribe and chapter passes always use.
+            for attempt in 0..<2 {
+                raw = ""
+                var thought = false
+                do {
+                    for try await piece in ChatEngine.shared.reply(to: [ChatMessage(role: "user", text: user)], system: system, options: options) {
+                        if Task.isCancelled { break }
+                        raw += piece.text
+                        if !piece.thinking.isEmpty { thought = true }
+                        if Date().timeIntervalSince(lastFlush) > 0.08 { streaming = StoryTurn.parseNarration(raw).text; lastFlush = Date() }
+                    }
+                } catch {
+                    if !Task.isCancelled { problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription }
+                    return
                 }
-            } catch {
-                if !Task.isCancelled { problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription }
-                return
+                if Task.isCancelled { return }
+                guard attempt == 0, options.thinking || thought, StoryTurn.parseNarration(raw).text.count < 40 else { break }
+                options.thinking = false
+                options.maxTokens = StoryMemory.narratorReplyTokens
+                streaming = ""
             }
-            if Task.isCancelled { return }
             var narration = StoryTurn.parseNarration(raw)
             guard narration.text.count >= 40 else { problem = "The model wrote no scene. Try again, or pick another model."; return }
             if narration.ended && StoryAutomation.mode(document) == "sandbox" { narration.ended = false }
@@ -204,7 +232,8 @@ final class StoryController {
             }
             guard let committed = commit(scene: scene, action: action, storyID: document.id) else { return }
             retryAction = nil
-            if settings.storyIllustrateEachScene, imageModel != nil { illustrate(sceneID: committed) }
+            let perStory = StoryMechanics.boolean(document.extensions["localInferenceIllustrates"])
+            if settings.storyIllustrateEachScene || perStory, imageModel != nil { illustrateAfter = committed }
             await foldChapterIfDue(storyID: document.id, model: model)
         }
     }
@@ -270,11 +299,15 @@ final class StoryController {
             }
             candidate = try StoryEditHistory.trim(candidate, through: candidate.scenes.count)
         } catch { problem = "The saved turn's undo record could not be read. The story is unchanged."; return }
+        // Trimming replays the starting setup; a rename since then is the reader's, not the history's.
+        candidate.title = documents[index].title
+        candidate.facts.title = documents[index].facts.title
         // A chapter that covered the removed scene is stale; drop it and let it be refolded.
         if StoryMemory.chapteredCount(candidate) > candidate.scenes.count { candidate.extensions.removeValue(forKey: StoryMemory.chronicleField) }
-        if let image = removed.image { library.removeImage(path: image, storyID: candidate.id) }
         candidate.updatedAt = Date().timeIntervalSince1970 * 1_000
         do { try library.save(candidate) } catch { problem = error.localizedDescription; return }
+        // The picture goes only once the saved story no longer points at it.
+        if let image = removed.image { library.removeImage(path: image, storyID: candidate.id) }
         documents[index] = candidate
         retryAction = candidate.scenes.isEmpty ? .some(nil) : .some(undoneAction)
         problem = nil
@@ -317,12 +350,20 @@ final class StoryController {
                 if case .failed(let message) = job.state { problem = message }
                 return
             }
-            do {
-                let path = try library.adoptImage(at: output, storyID: storyID, sceneID: sceneID)
-                if let old = documents[index].scenes[sceneIndex].image { library.removeImage(path: old, storyID: storyID) }
-                documents[index].scenes[sceneIndex].image = path
-                try library.save(documents[index])
-            } catch { problem = error.localizedDescription }
+            let path: String
+            do { path = try library.adoptImage(at: output, storyID: storyID, sceneID: sceneID) }
+            catch { problem = error.localizedDescription; return }
+            var candidate = documents[index]
+            let old = candidate.scenes[sceneIndex].image
+            candidate.scenes[sceneIndex].image = path
+            do { try library.save(candidate) } catch {
+                // Keep the old picture and reference; drop the new copy nothing points at.
+                library.removeImage(path: path, storyID: storyID)
+                problem = error.localizedDescription
+                return
+            }
+            documents[index] = candidate
+            if let old, old != path { library.removeImage(path: old, storyID: storyID) }
         }
     }
 
@@ -339,6 +380,11 @@ final class StoryController {
         if !state.locationName.isEmpty { rows.append(("Where", state.locationName + (state.timeOfDay.isEmpty ? "" : ", \(state.timeOfDay)"))) }
         let present = state.characters.values.filter { StoryMechanics.boolean($0["present"]) }.compactMap { StoryMechanics.string($0["name"]) }
         if !present.isEmpty { rows.append(("With you", present.joined(separator: ", "))) }
+        for line in StoryMemory.wardrobe(state: state, everyone: false) {
+            guard let split = line.range(of: ": ") else { continue }
+            rows.append((String(line[..<split.lowerBound]).replacingOccurrences(of: " wears", with: ", wearing").replacingOccurrences(of: "You wear", with: "You're wearing"),
+                         String(line[split.upperBound...])))
+        }
         if !state.inventory.isEmpty { rows.append(("Carrying", state.inventory.map(\.item).joined(separator: ", "))) }
         for name in state.relationshipOrder { if let bond = state.relationships[name] { rows.append((name, StoryMemory.bondWords(bond))) } }
         for entry in state.bible where entry.status == "active" && !entry.legacy { rows.append((entry.kind.capitalized, entry.text)) }
@@ -369,6 +415,19 @@ extension StoryTurn {
         if let brief = scene.imagePrompt.nilIfEmpty { parts.append(brief) }
         else { parts.append(String(scene.narration.prefix(300))) }
         if let location = StoryMechanics.string(scene.extensions["locationName"])?.nilIfEmpty { parts.append(location) }
+        // Clothing as it stood at the end of this scene, replayed, not as the cast was first described.
+        if let index = document.scenes.firstIndex(where: { $0.requestId == scene.requestId }),
+           let state = try? StoryMechanics.project(document: document, throughSceneCount: index + 1) {
+            let people = state.characters.values.filter { StoryMechanics.boolean($0["present"]) }.compactMap { row -> String? in
+                guard let name = StoryMechanics.string(row["name"])?.nilIfEmpty else { return nil }
+                let look = StoryMechanics.string(row["look"])?.nilIfEmpty.map { StoryMemory.clip($0, 100) }
+                let wearing = StoryMechanics.string(row["wearing"])?.nilIfEmpty.map { "wearing " + StoryMemory.clip($0, 120) }
+                let detail = [look, wearing].compactMap { $0 }.joined(separator: ", ")
+                return detail.isEmpty ? nil : "\(name): \(detail)"
+            }.sorted()
+            if !people.isEmpty { parts.append(people.prefix(4).joined(separator: "; ")) }
+            if let mine = StoryMechanics.string(state.you["wearing"])?.nilIfEmpty { parts.append("the viewer wears \(StoryMemory.clip(mine, 100))") }
+        }
         parts.append("seen through the protagonist's own eyes, first-person point of view")
         if let style = document.facts.artStyle.nilIfEmpty { parts.append(style) } else { parts.append("cinematic illustration") }
         parts.append("no text, no captions, no watermark")

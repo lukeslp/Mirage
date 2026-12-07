@@ -19,6 +19,7 @@ final class ChatController {
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, task == nil, let model = selectedModel() else { return }
+        guard !storyHoldsModel else { return }
         draft = ""
         problem = nil
         let store = ChatStore.shared
@@ -36,12 +37,21 @@ final class ChatController {
     /// Drops the last reply and asks again.
     func regenerate() {
         guard task == nil, let c = ChatStore.shared.current, let model = selectedModel(), c.messages.last?.role == "assistant" else { return }
+        guard !storyHoldsModel else { return }
         ChatStore.shared.update(c.id) { $0.messages.removeLast() }
         respond(in: c.id, model: model)
     }
 
     func stop() {
         task?.cancel()
+    }
+
+    /// Chat and Stories share one loaded model. Loading a different one mid-turn would cut the other's reply off,
+    /// so neither starts while the other is writing.
+    private var storyHoldsModel: Bool {
+        guard StoryController.shared.isBusy else { return false }
+        problem = "A story turn is being written. Send again when it finishes."
+        return true
     }
 
     /// Asks the model to carry on after a reply that ran into the length limit.

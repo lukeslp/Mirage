@@ -220,6 +220,7 @@ struct StoryReader: View {
                                 .id(scene.requestId ?? "\(index)")
                         }
                         if controller.isBusy { streamingCard }
+                        if controller.canWriteOpening, !(controller.problem != nil && controller.canRetry) { openingCard }
                         if let problem = controller.problem {
                             HStack(spacing: 10) {
                                 Label(problem, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.orange)
@@ -297,6 +298,20 @@ struct StoryReader: View {
         .transition(.opacity)
     }
 
+    /// A saved story with no scenes: offered whenever nothing else is running, so a stopped, undone or
+    /// interrupted opening is never stranded.
+    private var openingCard: some View {
+        HStack(spacing: 12) {
+            Text("This story has no scenes yet.").font(.callout).foregroundStyle(.secondary)
+            Spacer()
+            Button("Write the Opening", systemImage: "text.book.closed") { controller.writeOpening() }
+                .buttonStyle(.softSmall)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
     private var phaseText: String {
         switch controller.phase {
         case .idle: return ""
@@ -309,7 +324,7 @@ struct StoryReader: View {
 
     private var inputBar: some View {
         HStack(alignment: .bottom, spacing: 10) {
-            TextField(document.scenes.isEmpty ? "Waiting for the opening…" : "Or do something else…", text: Bindable(controller).customAction, axis: .vertical)
+            TextField(document.scenes.isEmpty ? (controller.isBusy ? "Waiting for the opening…" : "Write the opening to begin") : "Or do something else…", text: Bindable(controller).customAction, axis: .vertical)
                 .textFieldStyle(.plain)
                 .lineLimit(1...4)
                 .focused($inputFocused)

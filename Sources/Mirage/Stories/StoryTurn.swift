@@ -15,6 +15,10 @@ enum StoryTurn {
         var time = ""
         var present: [String] = []
         var newPeople: [(name: String, look: String)] = []
+        /// What the protagonist wears now, when the scene changed or first described it.
+        var youWearing = ""
+        /// Whole outfits, as worn now, for other people whose clothing the scene changed or first described.
+        var outfits: [(name: String, wearing: String)] = []
         var inventory: [(item: String, add: Bool)] = []
         var bonds: [(character: String, delta: Double)] = []
         var facts: [String] = []
@@ -26,7 +30,8 @@ enum StoryTurn {
                 && a.newPeople.map { $0.name + $0.look } == b.newPeople.map { $0.name + $0.look }
                 && a.inventory.map { "\($0.item)\($0.add)" } == b.inventory.map { "\($0.item)\($0.add)" }
                 && a.bonds.map { "\($0.character)\($0.delta)" } == b.bonds.map { "\($0.character)\($0.delta)" }
-                && a.facts == b.facts && a.image == b.image && a.choices == b.choices
+                && a.facts == b.facts && a.image == b.image && a.choices == b.choices && a.youWearing == b.youWearing
+                && a.outfits.map { $0.name + "\u{1}" + $0.wearing } == b.outfits.map { $0.name + "\u{1}" + $0.wearing }
         }
     }
 
@@ -63,7 +68,7 @@ enum StoryTurn {
         }
         // Keep choices short and distinct.
         var seen: Set<String> = []
-        choices = choices.map { String($0.prefix(140)) }.filter { seen.insert($0.lowercased()).inserted }
+        choices = choices.map(clipChoice).filter { seen.insert($0.lowercased()).inserted }
         return Narration(text: prose, choices: Array(choices.prefix(4)), ended: ended)
     }
 
@@ -71,8 +76,22 @@ enum StoryTurn {
         guard let match = line.range(of: #"^\s*(?:\(?\d{1,2}[.):\]]|[-*•▪]|[a-dA-D][.)])\s+"#, options: .regularExpression) else { return nil }
         var body = String(line[match.upperBound...]).trimmingCharacters(in: .whitespaces)
         body = body.replacingOccurrences(of: #"^\*\*(.+?)\*\*:?\s*"#, with: "$1 ", options: .regularExpression)
-        body = body.replacingOccurrences(of: "**", with: "").trimmingCharacters(in: CharacterSet(charactersIn: " \"“”"))
+        body = body.replacingOccurrences(of: "**", with: "").trimmingCharacters(in: .whitespaces)
+        if body.hasPrefix("("), body.hasSuffix(")"), !body.dropFirst().contains("(") { body = String(body.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces) }
+        // Unwrap quotes only when one pair wraps the whole choice; "Go," you say, "now." keeps its dialogue.
+        let quoteMarks: Set<Character> = ["\"", "“", "”"]
+        if let first = body.first, let last = body.last, quoteMarks.contains(first), quoteMarks.contains(last), body.filter(quoteMarks.contains).count == 2 {
+            body = String(body.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+        }
         return body.count >= 3 ? body : nil
+    }
+
+    /// Choices stay short enough for a button, cut at a word rather than mid-word.
+    static func clipChoice(_ text: String) -> String {
+        guard text.count > 200 else { return text }
+        let head = String(text.prefix(200))
+        let cut = head.lastIndex(of: " ").map { String(head[..<$0]) } ?? head
+        return cut.trimmingCharacters(in: CharacterSet(charactersIn: " ,;:")) + "…"
     }
 
     static func isChoiceHeader(_ line: String) -> Bool {
@@ -107,10 +126,19 @@ enum StoryTurn {
         record.present = strings(object["present"])
         record.facts = strings(object["facts"]).filter { $0.count >= 8 }
         record.image = str(object["image"]) ?? ""
-        record.choices = strings(object["choices"]).map { String($0.prefix(140)) }
+        record.choices = strings(object["choices"]).map(clipChoice)
         for row in (object["newPeople"] as? [Any]) ?? [] {
             guard let row = row as? [String: Any], let name = str(row["name"]), !name.isEmpty else { continue }
             record.newPeople.append((name, str(row["look"]) ?? ""))
+            if let wearing = outfit(row["wearing"]) { record.outfits.append((name, wearing)) }
+        }
+        record.youWearing = outfit(object["youWearing"]) ?? ""
+        for row in (object["wearing"] as? [Any]) ?? (object["outfits"] as? [Any]) ?? [] {
+            guard let row = row as? [String: Any], let name = str(row["name"]) ?? str(row["character"]), !name.isEmpty,
+                  let wearing = outfit(row["wearing"]) ?? outfit(row["outfit"]) else { continue }
+            if ["you", "protagonist", "player"].contains(name.lowercased()) { record.youWearing = wearing; continue }
+            record.outfits.removeAll { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            record.outfits.append((name, wearing))
         }
         for row in (object["inventory"] as? [Any]) ?? [] {
             if let row = row as? [String: Any], let item = str(row["item"]), !item.isEmpty {
@@ -127,6 +155,14 @@ enum StoryTurn {
             record.bonds.append((name, max(-4, min(4, delta.rounded()))))
         }
         return record
+    }
+
+    /// An outfit is one line of text. Anything else (an object, a list, "unchanged", "same") records nothing.
+    static func outfit(_ value: Any?) -> String? {
+        guard let text = str(value) else { return nil }
+        let lower = text.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+        guard !["unchanged", "same", "same as before", "no change", "n/a", "none given", "unknown", "empty"].contains(lower) else { return nil }
+        return String(text.prefix(160))
     }
 
     /// Turns the narrator's prose and the scribe's record into a scene the engine will accept.
@@ -146,19 +182,34 @@ enum StoryTurn {
             guard !trimmed.isEmpty, trimmed.lowercased() != "you", trimmed.lowercased() != protagonist else { return nil }
             return known.first { $0.caseInsensitiveCompare(trimmed) == .orderedSame } ?? trimmed
         }
+        var outfits: [String: String] = [:]
+        for row in record.outfits { if let name = canonical(row.name) { outfits[name.lowercased()] = row.wearing } }
         var characters: [JSONValue] = []
         var listed: Set<String> = []
+        func row(_ name: String) -> [String: JSONValue] {
+            var row: [String: JSONValue] = ["name": .string(String(name.prefix(60))), "present": .bool(true)]
+            if let wearing = outfits[name.lowercased()] { row["wearing"] = .string(wearing) }
+            return row
+        }
         for person in record.newPeople {
             guard let name = canonical(person.name), listed.insert(name.lowercased()).inserted else { continue }
-            var row: [String: JSONValue] = ["name": .string(String(name.prefix(60))), "present": .bool(true)]
-            if !person.look.isEmpty { row["look"] = .string(String(person.look.prefix(200))) }
-            characters.append(.object(row))
+            var entry = row(name)
+            if !person.look.isEmpty { entry["look"] = .string(String(person.look.prefix(200))) }
+            characters.append(.object(entry))
         }
         for name in record.present {
             guard let name = canonical(name), listed.insert(name.lowercased()).inserted else { continue }
-            characters.append(.object(["name": .string(String(name.prefix(60))), "present": .bool(true)]))
+            characters.append(.object(row(name)))
+        }
+        // A changed outfit names someone the scribe left out of `present`. Count them present only when the scene
+        // itself names them; otherwise the change cannot be placed and is dropped.
+        let prose = narration.text.lowercased()
+        for name in record.outfits.compactMap({ canonical($0.name) }) where !listed.contains(name.lowercased()) && StoryMemory.triggered(name, in: prose) {
+            listed.insert(name.lowercased())
+            characters.append(.object(row(name)))
         }
         if !characters.isEmpty { scene.extensions["characters"] = .array(characters) }
+        if !record.youWearing.isEmpty { scene.extensions["you"] = .object(["wearing": .string(record.youWearing)]) }
 
         let introduced = Set(record.newPeople.map { $0.name.lowercased() })
         let bonds: [JSONValue] = record.bonds.compactMap { bond in

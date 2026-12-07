@@ -44,6 +44,8 @@ enum StoryMemory {
 
         \(ending)
 
+        Keep what YOU and everyone else are wearing as NOW and the LOREBOOK say, unless this scene changes it; when clothing changes, show it plainly.
+
         Do not narrate the player's choice for them beyond its immediate result. Do not list numbers, stats or rules. Do not summarize.
         \(contentPolicy(document))
         """
@@ -92,8 +94,9 @@ enum StoryMemory {
 
     static let scribeSystem = """
     You are the scribe of an interactive story. You read one scene and record what changed, as one JSON object and nothing else. Record only what the scene states or clearly shows. Never invent. Use the exact names already used in the story. Leave a field empty when nothing applies.
-    {"summary":"1 to 2 sentences: what happened and what changed","location":"short place name","time":"time of day or empty","present":["people other than the protagonist who are physically present"],"newPeople":[{"name":"","look":"one line"}],"inventory":[{"item":"","op":"add"}],"bonds":[{"character":"","delta":0}],"facts":["lasting fact, promise or rule established in this scene"],"image":"one sentence describing the scene as a picture seen through the protagonist's eyes","choices":["three concrete actions the player could take next"]}
+    {"summary":"1 to 2 sentences: what happened and what changed","location":"short place name","time":"time of day or empty","present":["people other than the protagonist who are physically present"],"newPeople":[{"name":"","look":"one line","wearing":"what they wear"}],"youWearing":"","wearing":[{"name":"","wearing":""}],"inventory":[{"item":"","op":"add"}],"bonds":[{"character":"","delta":0}],"facts":["lasting fact, promise or rule established in this scene"],"image":"one sentence describing the scene as a picture seen through the protagonist's eyes","choices":["three concrete actions the player could take next"]}
     delta is an integer from -4 to 4 for how the person's feeling toward the protagonist moved. op is add or remove. Omit the protagonist from present and newPeople.
+    Clothing: youWearing is the protagonist's whole outfit as it is at the end of the scene, and each wearing row is another person's. Fill them only when the scene changes or first describes someone's clothing (dressing, undressing, a garment taken off, torn, soaked, borrowed or swapped, a disguise); otherwise leave youWearing empty and wearing as []. Write the complete outfit as it is now, starting from WEARING NOW, not just the change: "grey coat, wet through; no hat", not "took off hat".
     """
 
     static func scribeUser(narration: String, document: StoryDocument, state: StoryMechanicsState?, action: String?) -> String {
@@ -101,6 +104,10 @@ enum StoryMemory {
         rows.append("KNOWN PEOPLE: \(knownNames(document: document, state: state).joined(separator: ", ").nilIfEmpty ?? "none yet")")
         if let state, !state.inventory.isEmpty { rows.append("CARRYING: \(state.inventory.map(\.item).joined(separator: ", "))") }
         if let state, !state.locationName.isEmpty { rows.append("LAST LOCATION: \(state.locationName)") }
+        if let state {
+            let worn = wardrobe(state: state, everyone: true)
+            if !worn.isEmpty { rows.append("WEARING NOW:\n" + worn.joined(separator: "\n")) }
+        }
         if let action, !action.isEmpty { rows.append("PLAYER ACTION: \(action)") }
         rows.append("SCENE:\n\(clip(narration, 4000))")
         rows.append("Return the JSON object now.")
@@ -141,13 +148,18 @@ enum StoryMemory {
         for name in state.relationshipOrder where triggered(name, in: window) {
             var parts: [String] = []
             if let look = StoryMechanics.string(state.characters[name.lowercased()]?["look"]) ?? StoryMechanics.string(state.characters[name]?["look"]), !look.isEmpty { parts.append(clip(look, 160)) }
+            if let wearing = outfit(of: name, in: state) { parts.append("last seen wearing \(clip(wearing, 160))") }
             if let bond = state.relationships[name] { parts.append(bondWords(bond)) }
             rows.append("\(name): \(parts.joined(separator: "; ").nilIfEmpty ?? "known")")
         }
         for (key, raw) in state.characters where !state.relationshipOrder.contains(where: { $0.lowercased() == key.lowercased() }) {
             let name = StoryMechanics.string(raw["name"]) ?? key
-            guard triggered(name, in: window), let look = StoryMechanics.string(raw["look"]), !look.isEmpty else { continue }
-            rows.append("\(name): \(clip(look, 160))")
+            guard triggered(name, in: window) else { continue }
+            var parts: [String] = []
+            if let look = StoryMechanics.string(raw["look"])?.nilIfEmpty { parts.append(clip(look, 160)) }
+            if let wearing = StoryMechanics.string(raw["wearing"])?.nilIfEmpty { parts.append("last seen wearing \(clip(wearing, 160))") }
+            guard !parts.isEmpty else { continue }
+            rows.append("\(name): \(parts.joined(separator: "; "))")
         }
         // Facts, events and transformations whose subjects are in play; rules and promises live in MEMORY.
         for entry in state.bible where entry.status == "active" && entry.kind != "rule" && entry.kind != "promise" {
@@ -172,9 +184,12 @@ enum StoryMemory {
         if !state.timeOfDay.isEmpty { place += place.isEmpty ? state.timeOfDay : ", \(state.timeOfDay)" }
         if !place.isEmpty { rows.append("Where: \(place)") }
         if !state.setting.isEmpty { rows.append("Scene: \(clip(state.setting, 200))") }
-        let present = state.characters.values.filter { StoryMechanics.boolean($0["present"]) || StoryMechanics.boolean($0["inFrame"]) }
+        // `present` is the scribe's physical-presence field. `inFrame` is a camera field that a departure leaves set.
+        let present = state.characters.values.filter { StoryMechanics.boolean($0["present"]) }
             .compactMap { StoryMechanics.string($0["name"]) }
         if !present.isEmpty { rows.append("With you: \(present.joined(separator: ", "))") }
+        // Outfits sit in NOW, not in the droppable layers, so a folded or trimmed chronicle cannot lose them.
+        rows += wardrobe(state: state, everyone: false)
         if !state.inventory.isEmpty { rows.append("Carrying: \(state.inventory.map(\.item).joined(separator: ", "))") }
         let feelings = state.relationshipOrder.compactMap { name -> String? in
             guard let bond = state.relationships[name], present.contains(where: { $0.lowercased() == name.lowercased() }) else { return nil }
@@ -188,6 +203,26 @@ enum StoryMemory {
             rows.append("Your signature ability: \(label)")
         }
         return rows.joined(separator: "\n")
+    }
+
+    /// "You wear: …" and "Mara wears: …" rows: the protagonist and everyone present, or everyone known.
+    static func wardrobe(state: StoryMechanicsState, everyone: Bool) -> [String] {
+        var rows: [String] = []
+        if let mine = StoryMechanics.string(state.you["wearing"])?.nilIfEmpty { rows.append("You wear: \(clip(mine, 160))") }
+        let people = state.characters.values
+            .filter { everyone || StoryMechanics.boolean($0["present"]) }
+            .compactMap { row -> (String, String)? in
+                guard let name = StoryMechanics.string(row["name"])?.nilIfEmpty, let wearing = StoryMechanics.string(row["wearing"])?.nilIfEmpty else { return nil }
+                return (name, wearing)
+            }
+            .sorted { $0.0 < $1.0 }
+        for (name, wearing) in people.prefix(12) { rows.append("\(name) wears: \(clip(wearing, 160))") }
+        return rows
+    }
+
+    static func outfit(of name: String, in state: StoryMechanicsState) -> String? {
+        let row = state.characters[name] ?? state.characters.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+        return row.flatMap { StoryMechanics.string($0["wearing"])?.nilIfEmpty }
     }
 
     static func recentSummaries(document: StoryDocument) -> String {

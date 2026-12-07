@@ -82,9 +82,7 @@ enum StoryCharacterEditPolicy {
     }
 
     private static let cachedSource: String? = {
-        let url = Bundle.module.url(forResource: "cyoa-character-policy", withExtension: "js")
-            ?? Bundle.module.url(forResource: "cyoa-character-policy", withExtension: "js", subdirectory: "Resources")
-        return url.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+        StoryContractRuntime.resourceURL("cyoa-character-policy").flatMap { try? String(contentsOf: $0, encoding: .utf8) }
     }()
 
     private static let bundledCatalogs: [String: [String]] = {

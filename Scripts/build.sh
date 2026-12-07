@@ -10,7 +10,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 BIN="$(swift build -c release --arch arm64 --show-bin-path)"
 cp "$BIN/Mirage" "$APP/Contents/MacOS/Mirage"
-# Bundle.module looks for the SwiftPM resource bundle in Contents/Resources.
+# The app finds SwiftPM's resource bundle (Stories' pinned scripts) in Contents/Resources.
 cp -R "$BIN/Mirage_Mirage.bundle" "$APP/Contents/Resources/"
 
 # Icon: render once, then reuse.
@@ -46,6 +46,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 codesign --force --sign - "$APP" >/dev/null 2>&1
+# The packaged app must find its own resources, not the ones in .build.
+if ! "$APP/Contents/MacOS/Mirage" --selftest story >build/story-selftest.log 2>&1; then
+  cat build/story-selftest.log; echo "The packaged story self-test failed." >&2; exit 1
+fi
 echo "Built $APP"
 if [ "${1:-}" = "--open" ]; then open "$APP"; fi
 if [ "${1:-}" = "--install" ]; then

@@ -168,7 +168,8 @@ final class ChatEngine {
     }
 
     /// Starts the server for `model` (installing the engine first if needed) and waits until it answers.
-    func load(_ model: InstalledModel) async -> Bool {
+    /// `remember` makes it Chat's selected model; Stories loads its narrator without changing Chat's choice.
+    func load(_ model: InstalledModel, remember: Bool = true) async -> Bool {
         if loadedRepo == model.repo, state == .ready { return true }
         unload(reason: nil)
         notice = nil
@@ -275,7 +276,7 @@ final class ChatEngine {
                 loadedRepo = repo
                 state = .ready
                 lastUsed = Date()
-                AppSettings.shared.lastChatRepo = repo
+                if remember { AppSettings.shared.lastChatRepo = repo }
                 startHousekeeping()
                 return true
             }

@@ -29,6 +29,8 @@ enum StorySelfTest {
         check("narration: partial stream keeps prose", partial.text.hasPrefix("The lamp flickers.") && partial.choices.isEmpty)
         let thinking = StoryTurn.parseNarration("<think>plan the scene</think>\nYou wake.\n\nCHOICES:\n1. Sit up\n2. Lie still")
         check("narration: leaked thinking stripped", thinking.text == "You wake." && thinking.choices.count == 2)
+        let quoted = StoryTurn.parseNarration("She waits.\n\nCHOICES:\n1. \"Come with me,\" you say. \"I can get you something dry.\"\n2. \"Stay here.\"\n3. (Offer to turn your back and step out.)\n4. " + String(repeating: "Walk slowly ", count: 30))
+        check("narration: quoted and long choices", quoted.choices.count == 4 && quoted.choices[0] == "\"Come with me,\" you say. \"I can get you something dry.\"" && quoted.choices[1] == "Stay here." && quoted.choices[2] == "Offer to turn your back and step out." && quoted.choices[3].hasSuffix("Walk…") && quoted.choices[3].count <= 201, "\(quoted.choices)")
         let noList = StoryTurn.parseNarration("Just prose, no choices at all.")
         check("narration: no choices", noList.text == "Just prose, no choices at all." && noList.choices.isEmpty)
 
@@ -93,6 +95,72 @@ enum StorySelfTest {
         check("prompt: lorebook triggers on names in play", StoryMemory.lorebook(document: document, state: state2, action: "Follow Mara").contains("Mara"))
         check("prompt: now block reads state", StoryMemory.nowBlock(document: document, state: state2).contains("Lamp room"))
 
+        // 6. Wardrobe: the scribe's outfits reach the state, survive omission and departure, and come back.
+        let worn = StoryTurn.parseRecord("{\"summary\":\"x\",\"youWearing\":\"oilskin coat, boots\",\"newPeople\":[{\"name\":\"Jo\",\"look\":\"tall\",\"wearing\":\"apron\"}],\"wearing\":[{\"name\":\"Mara\",\"wearing\":\"red sweater\"},{\"name\":\"Ilse\",\"wearing\":\"unchanged\"},{\"name\":\"Tomas\",\"wearing\":{\"coat\":\"wet\"}}]}")
+        check("record: wardrobe fields", worn?.youWearing == "oilskin coat, boots" && worn?.outfits.map(\.name) == ["Jo", "Mara"] && worn?.outfits.last?.wearing == "red sweater",
+              "\(worn?.outfits.map { "\($0.name)=\($0.wearing)" } ?? [])")
+        var borrow = StoryTurn.Record()
+        borrow.summary = "Mara put on your harbor-watch uniform to pass the guard."
+        borrow.location = "Lamp room"
+        borrow.present = ["Mara"]
+        borrow.youWearing = "shirtsleeves and wet trousers"
+        borrow.outfits = [("Mara", "your blue harbor-watch uniform, sleeves rolled"), ("Nobody Known", "a cape")]
+        check("turn 3 commits", commit(StoryTurn.parseNarration("You hand Mara your uniform jacket and she buttons it up.\n\nCHOICES:\n1. Follow\n2. Wait"), borrow, action: "Give her the uniform"))
+        let state3 = try? StoryMechanics.project(document: document)
+        let now3 = StoryMemory.nowBlock(document: document, state: state3)
+        check("wardrobe: changes recorded", now3.contains("Mara wears: your blue harbor-watch uniform") && now3.contains("You wear: shirtsleeves") && state3?.characters["Nobody Known"] == nil, now3.replacingOccurrences(of: "\n", with: " | "))
+        var leave = StoryTurn.Record()
+        leave.summary = "Mara went down the stairs alone."
+        leave.location = "Lamp room"
+        check("turn 4 commits", commit(StoryTurn.parseNarration("Mara goes down the stairs. You are alone with the lamp.\n\nCHOICES:\n1. Call after her\n2. Wait"), leave, action: "Let her go"))
+        let state4 = try? StoryMechanics.project(document: document)
+        let now4 = StoryMemory.nowBlock(document: document, state: state4)
+        check("departure leaves NOW", !now4.contains("With you") && !now4.contains("Mara") && now4.contains("You wear: shirtsleeves"), now4.replacingOccurrences(of: "\n", with: " | "))
+        check("departed outfit kept for the scribe and lorebook",
+              StoryMemory.scribeUser(narration: "Mara is back.", document: document, state: state4, action: nil).contains("Mara wears: your blue")
+              && StoryMemory.lorebook(document: document, state: state4, action: "Call after Mara").contains("last seen wearing your blue"))
+        var back = StoryTurn.Record()
+        back.summary = "Mara came back up the stairs."
+        back.present = ["Mara"]
+        check("turn 5 commits", commit(StoryTurn.parseNarration("Mara climbs back up, breathing hard.\n\nCHOICES:\n1. Ask\n2. Wait"), back, action: "Call after her"))
+        let state5 = try? StoryMechanics.project(document: document)
+        check("wardrobe survives an omitted turn", StoryMemory.nowBlock(document: document, state: state5).contains("Mara wears: your blue harbor-watch uniform"))
+        check("image prompt uses the replayed outfit", StoryTurn.imagePrompt(scene: document.scenes[2], document: document).contains("uniform")
+              && !StoryTurn.imagePrompt(scene: document.scenes[0], document: document).contains("uniform"))
+
+        // 7. The controller over a temporary library: rename survives undo, a failed save keeps the picture,
+        //    an empty premise creates and deletes nothing, and a story undone to zero scenes can be reopened.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("mirage-story-selftest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path); try? FileManager.default.removeItem(at: root) }
+        let library = StoryLibrary(root: root)
+        do {
+            try library.save(document)
+            let png = root.deletingLastPathComponent().appendingPathComponent("mirage-story-selftest-\(UUID().uuidString).png")
+            try Data([0x89, 0x50, 0x4E, 0x47, 0, 0, 0, 0]).write(to: png)
+            var illustrated = document
+            illustrated.scenes[illustrated.scenes.count - 1].image = try library.adoptImage(at: png, storyID: document.id, sceneID: "last")
+            try? FileManager.default.removeItem(at: png)
+            try library.save(illustrated)
+            let controller = StoryController(library: library)
+            controller.select(document.id)
+            let picture = controller.selected.flatMap { controller.imageURL(for: $0.scenes[$0.scenes.count - 1], in: $0) }
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+            controller.undo()
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+            check("failed undo save keeps the picture", picture.map { FileManager.default.fileExists(atPath: $0.path) } == true
+                  && controller.selected?.scenes.count == 5 && controller.problem != nil)
+            controller.rename(document.id, to: "Lighthouse")
+            controller.undo()
+            let reloaded = library.list().first { $0.id == document.id }
+            check("rename survives undo", controller.selected?.title == "Lighthouse" && reloaded?.title == "Lighthouse" && controller.selected?.scenes.count == 4,
+                  "\(controller.selected?.title ?? "nil") / \(reloaded?.title ?? "nil")")
+            check("undone picture removed after the save", picture.map { !FileManager.default.fileExists(atPath: $0.path) } == true)
+            controller.setup = StorySetup(title: "Nothing", premise: "   ")
+            check("empty premise creates nothing", controller.begin() == nil && library.list().count == 1 && controller.selectedID == document.id)
+            while controller.selected?.scenes.isEmpty == false, controller.canUndo { controller.undo() }
+            check("zero-scene story can write its opening", controller.selected?.scenes.isEmpty == true && controller.canWriteOpening && library.list().first?.title == "Lighthouse")
+        } catch { check("controller library", false, error.localizedDescription) }
+
         print(failures == 0 ? "story engine: all checks passed" : "story engine: \(failures) check(s) failed")
         guard args.count >= 2 else { return failures == 0 ? 0 : 1 }
         return await live(repo: args[0], premise: args[1], turns: args.count > 2 ? Int(args[2]) ?? 2 : 2, keep: args.contains("--keep")) == 0 && failures == 0 ? 0 : 1
@@ -109,8 +177,8 @@ enum StorySelfTest {
         controller.setup = StorySetup(title: "Self-test", premise: premise, tone: "Adventure")
         print("narrator: \(model.title) · context \(Int(AppSettings.shared.chatContext)) · thinking \(AppSettings.shared.chatThinking)")
         let started = Date()
-        controller.begin()
-        guard let id = controller.selectedID else { print("no story created"); return 1 }
+        // Clean up only a story this run created, never whatever happened to be selected before.
+        guard let id = controller.begin() else { print("no story created: \(controller.problem ?? "empty premise")"); return 1 }
         defer { if !keep { controller.delete(id) } else { print("kept story \(id)") } }
         for turn in 1...max(1, turns) {
             while controller.isBusy { try? await Task.sleep(nanoseconds: 300_000_000) }

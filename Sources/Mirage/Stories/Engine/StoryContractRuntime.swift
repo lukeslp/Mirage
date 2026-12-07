@@ -8,12 +8,25 @@ import JavaScriptCore
 
 enum StoryContractRuntime {
     static let resources = ["cyoa-special", "cyoa-character-policy", "cyoa-social-state", "cyoa-edit-history", "cyoa-mechanics", "story-automation"]
+    /// SwiftPM's resource bundle, found without `Bundle.module`, whose generated accessor traps when the bundle is
+    /// missing. A packaged app keeps it in Contents/Resources; a `swift build` binary keeps it beside the executable.
+    static let resourceBundle: Bundle? = {
+        let name = "Mirage_Mirage.bundle"
+        let beside = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent()
+        for base in [Bundle.main.resourceURL, Bundle.main.bundleURL, beside] {
+            if let base, let bundle = Bundle(url: base.appendingPathComponent(name)) { return bundle }
+        }
+        return nil
+    }()
+    /// A pinned contract script from the resource bundle, or nil when the bundle or file is missing.
+    static func resourceURL(_ name: String) -> URL? {
+        guard let bundle = resourceBundle else { return nil }
+        return bundle.url(forResource: name, withExtension: "js") ?? bundle.url(forResource: name, withExtension: "js", subdirectory: "Resources")
+    }
     private static let sources: [String: String] = {
         var result: [String: String] = [:]
         for name in resources {
-            let url = Bundle.module.url(forResource: name, withExtension: "js")
-                ?? Bundle.module.url(forResource: name, withExtension: "js", subdirectory: "Resources")
-            guard let url, let source = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
+            guard let url = resourceURL(name), let source = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
             result[name] = source
         }
         return result
